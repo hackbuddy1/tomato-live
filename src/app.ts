@@ -1,0 +1,89 @@
+import Fastify, { type FastifyError } from 'fastify';
+import jwt from '@fastify/jwt';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import {
+  hasZodFastifySchemaValidationErrors,
+  jsonSchemaTransform,
+  serializerCompiler,
+  validatorCompiler,
+} from 'fastify-type-provider-zod';
+import { config } from './config.js';
+import { AppError } from './lib/errors.js';
+import { pool } from './lib/db.js';
+import { authRoutes } from './modules/auth/routes.js';
+import { orderRoutes } from './modules/orders/routes.js';
+import { evalRoutes } from './modules/eval/routes.js';
+
+export async function buildApp() {
+  const app = Fastify({
+    logger: process.env.NODE_ENV === 'test' ? false : { level: process.env.LOG_LEVEL ?? 'info' },
+    // keep the raw body available later for webhook signature checks
+    bodyLimit: 256 * 1024,
+  });
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: 'Tomato Live API',
+        description: 'Order dispatch and live tracking backend',
+        version: '1.0.0',
+      },
+      components: {
+        securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+      },
+      security: [{ bearerAuth: [] }],
+    },
+    transform: jsonSchemaTransform,
+  });
+  await app.register(swaggerUi, { routePrefix: '/docs' });
+  await app.register(jwt, { secret: config.jwtSecret });
+
+  // One error format everywhere: { error: { code, message, details? } }
+  app.setErrorHandler((err: FastifyError, req, reply) => {
+    if (err instanceof AppError) {
+      return reply.code(err.statusCode).send({
+        error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) },
+      });
+    }
+    if (hasZodFastifySchemaValidationErrors(err)) {
+      return reply.code(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Request validation failed',
+          details: err.validation.map((v) => ({
+            in: err.validationContext,
+            path: v.instancePath || '/',
+            message: v.message,
+          })),
+        },
+      });
+    }
+    const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (status >= 500) req.log.error(err);
+    return reply.code(status).send({
+      error: {
+        code: status >= 500 ? 'INTERNAL_ERROR' : (err.code ?? 'BAD_REQUEST'),
+        message: status >= 500 ? 'Something went wrong' : err.message,
+      },
+    });
+  });
+
+  app.setNotFoundHandler((req, reply) =>
+    reply.code(404).send({ error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.url} not found` } }),
+  );
+
+  app.get('/health', { schema: { hide: true } }, async () => {
+    await pool.query('SELECT 1');
+    return { ok: true };
+  });
+
+  await app.register(authRoutes);
+  await app.register(orderRoutes);
+  await app.register(evalRoutes);
+
+  return app;
+}
