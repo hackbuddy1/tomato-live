@@ -6,4 +6,5 @@ COPY tsconfig.json ./
 COPY src ./src
 ENV NODE_ENV=production
 EXPOSE 3000
-CMD ["npx", "tsx", "src/server.ts"]
+# Run the local tsx binary directly (npx would try to download it and wait for a prompt)
+CMD ["node_modules/.bin/tsx", "src/server.ts"]

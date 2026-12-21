@@ -4,7 +4,13 @@ import { config } from '../config.js';
 // NUMERIC comes back as string by default; totals are small money values, so parse to number.
 pg.types.setTypeParser(1700, (v) => Number(v));
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
+export const pool = new pg.Pool({
+  connectionString: config.databaseUrl,
+  max: 20,
+  // Fail fast with a clear error instead of hanging if the database is unreachable.
+  connectionTimeoutMillis: 10_000,
+  idleTimeoutMillis: 30_000,
+});
 
 export type Tx = pg.PoolClient;
 

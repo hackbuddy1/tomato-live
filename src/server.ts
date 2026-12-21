@@ -5,10 +5,13 @@ import { seedAdmin } from './modules/auth/routes.js';
 
 // One deployable: the HTTP API, and (from Day 3) the dispatch worker, start in this process.
 async function main() {
+  console.log('starting: running migrations');
   await migrate();
   await seedAdmin();
+  console.log('starting: database ready');
   const app = await buildApp();
   await app.listen({ port: config.port, host: '0.0.0.0' });
+  console.log(`starting: listening on port ${config.port}`);
 
   const shutdown = async () => {
     await app.close();
