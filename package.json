@@ -9,7 +9,8 @@
     "start": "tsx src/server.ts",
     "migrate": "tsx src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
-    "webhook": "tsx scripts/send-webhook.ts"
+    "webhook": "tsx scripts/send-webhook.ts",
+    "live-check": "tsx scripts/live-check.ts"
   },
   "keywords": [],
   "author": "",

@@ -154,6 +154,10 @@ export async function acceptOffer(riderId: string, offerId: string) {
     });
   }
   if (out.kind === 'gone') {
+    // The timer may already have expired it: a late accept reads the same either way.
+    if (out.status === 'EXPIRED') {
+      throw new AppError(409, 'OFFER_EXPIRED', 'The 30 second window for this offer has passed', { order_id: out.orderId });
+    }
     throw new AppError(409, 'OFFER_NOT_AVAILABLE', `This offer is ${out.status.toLowerCase()}`, { status: out.status });
   }
   if (out.kind === 'accepted') bus.emit('order.assigned', { orderId: out.orderId, riderId });
