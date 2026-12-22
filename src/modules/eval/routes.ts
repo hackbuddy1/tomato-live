@@ -4,6 +4,7 @@ import { withTx } from '../../lib/db.js';
 import { config } from '../../config.js';
 import { notFound } from '../../lib/errors.js';
 import type { Role } from '../../lib/auth.js';
+import { seedLocations } from '../riders/locationStore.js';
 
 // Random point within `km` of a centre (good enough at city scale).
 export function jitter(lat: number, lng: number, km: number) {
@@ -65,6 +66,8 @@ export const evalRoutes: FastifyPluginAsyncZod = async (app) => {
         }
         return { riderIds, riderLocs, restIds, restLocs, custIds };
       });
+      // Put new riders on the map straight away; they go offline after 60 s without a ping.
+      await seedLocations(out.riderIds.map((id, i) => ({ id, ...out.riderLocs[i] })));
 
       return reply.code(201).send({
         riders: out.riderIds.map((id, i) => ({

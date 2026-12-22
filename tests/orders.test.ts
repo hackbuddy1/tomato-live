@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { auth, createActors, setupApp } from './helpers.js';
+import { auth, createActors, setupApp, teardown } from './helpers.js';
 import { pool } from '../src/lib/db.js';
 
 let app: FastifyInstance;
@@ -10,10 +10,7 @@ beforeAll(async () => {
   app = await setupApp();
   actors = await createActors(app);
 });
-afterAll(async () => {
-  await app.close();
-  await pool.end();
-});
+afterAll(() => teardown(app));
 
 const body = () => ({ restaurant_id: actors.restaurants[0].id, items: [{ name: 'Dosa', price: 120, qty: 2 }] });
 

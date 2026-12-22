@@ -30,6 +30,27 @@ Or run everything in Docker: `docker compose up --build`.
 * Every error has one shape: `{ "error": { "code": "INVALID_TRANSITION", "message": "...", "details": {} } }`
 * `POST /api/orders` needs an `Idempotency-Key` header. Same key + same body returns the original order (200, `Idempotent-Replayed: true`). Same key + different body returns 422 `IDEMPOTENCY_KEY_REUSED`.
 
+## Payments (mock provider webhook)
+
+`POST /api/payments/webhook` with header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
+
+| Case | Result |
+|------|--------|
+| Valid signature, new event | 200, order becomes `PAID` and moves `PLACED -> ACCEPTED` |
+| Wrong secret, edited body, missing header | 401 `INVALID_SIGNATURE` |
+| Timestamp older or newer than 5 minutes | 401 `SIGNATURE_EXPIRED` |
+| The exact same signed request again | 409 `REPLAYED_EVENT`, nothing processed |
+| Same event id re-signed (a provider retry) | 200 `{ duplicate: true }`, nothing processed |
+| Amount differs from the order total | 422 `AMOUNT_MISMATCH` |
+
+Try it: `npm run webhook -- <orderId> <amount> [baseUrl]`.
+
+Set `AUTO_ACCEPT_ON_PAYMENT=false` to make the restaurant accept by hand instead. Asking for the status an order already has (for example `ACCEPTED` twice) returns 200 with no change, so client retries are safe.
+
+## Rider locations
+
+`POST /api/riders/:id/location` with `{ lat, lng, heading?, speed? }`, every ~5 s. Each ping is one Redis round trip (GEOADD + ZADD + HSET in a MULTI) and never touches Postgres. A sweeper removes riders silent for 60 s from the GEO set, so they stop being offered orders. `GET /api/riders/nearby?lat=&lng=&radius_km=` (admin) returns the closest online riders.
+
 ## Order state machine
 
 ```
@@ -38,7 +59,7 @@ PLACED / ACCEPTED --(customer, restaurant, admin)--> CANCELLED
 READY --(admin only)--> CANCELLED
 ```
 
-Any other move returns 409 `INVALID_TRANSITION`.
+Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns 409 `INVALID_TRANSITION`.
 
 ## Feature status
 
@@ -46,10 +67,10 @@ Any other move returns 409 `INVALID_TRANSITION`.
 |----|---------|--------|
 | M1 | Auth, roles, validation, error format | Done |
 | M2 | State machine, idempotent order creation | Done |
-| M3 | Rider location store, offline detection | Planned (Day 2) |
+| M3 | Rider location store, offline detection | Done |
 | M4 | Queue-driven dispatch, 30 s offers, concurrency safety | Planned (Day 3) |
 | M5 | Live tracking (SSE) with ETA | Planned (Day 4) |
-| M6 | Signed payment webhook | Planned (Day 2) |
+| M6 | Signed payment webhook | Done |
 | M7 | AI support with tool calls | Planned (Day 4) |
 | G1 | Dispatch race integration tests | Planned |
 | G2 | Simulator (200 orders, 100 riders) | Planned |
@@ -59,3 +80,4 @@ Any other move returns 409 `INVALID_TRANSITION`.
 | Date | Tool | What it helped with | What I checked or changed myself |
 |------|------|---------------------|----------------------------------|
 | 21 Dec | Claude | Day 1 scaffold: project setup, schema, auth, order routes, state machine, tests | |
+| 22 Dec | Claude | Day 2: payment webhook (HMAC, replay checks), Redis GEO location store, offline sweeper, tests | |

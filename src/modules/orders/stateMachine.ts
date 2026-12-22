@@ -24,6 +24,24 @@ export type OrderForTransition = {
   payment_status: 'PENDING' | 'PAID';
 };
 
+function assertOwnership(order: OrderForTransition, user: AuthUser) {
+  if (user.role === 'customer' && order.customer_id !== user.sub) throw forbidden('Not your order');
+  if (user.role === 'restaurant' && order.restaurant_id !== user.sub) throw forbidden('Not your order');
+  if (user.role === 'rider' && order.rider_id !== user.sub) {
+    throw forbidden('This order is not assigned to you');
+  }
+}
+
+// Asking for the status the order already has is a harmless retry: allowed (no change) if this
+// role could ever set that status and owns the order. Lets clients retry a request safely.
+export function isAllowedNoOp(order: OrderForTransition, to: OrderStatus, user: AuthUser) {
+  if (order.status !== to) return false;
+  const roles = new Set(STATUSES.flatMap((from) => TRANSITIONS[from][to] ?? []));
+  if (!roles.has(user.role)) throw forbidden(`Role ${user.role} cannot set status ${to}`);
+  assertOwnership(order, user);
+  return true;
+}
+
 // Throws an AppError if `user` may not move `order` to `to`. Pure: no I/O, easy to unit test.
 export function assertTransition(order: OrderForTransition, to: OrderStatus, user: AuthUser) {
   const allowedRoles = TRANSITIONS[order.status][to];
@@ -38,11 +56,7 @@ export function assertTransition(order: OrderForTransition, to: OrderStatus, use
     throw forbidden(`Role ${user.role} cannot move an order from ${order.status} to ${to}`);
   }
   // Ownership: you can only act on your own orders.
-  if (user.role === 'customer' && order.customer_id !== user.sub) throw forbidden('Not your order');
-  if (user.role === 'restaurant' && order.restaurant_id !== user.sub) throw forbidden('Not your order');
-  if (user.role === 'rider' && order.rider_id !== user.sub) {
-    throw forbidden('This order is not assigned to you');
-  }
+  assertOwnership(order, user);
   // Business guards
   if (to === 'ACCEPTED' && order.payment_status !== 'PAID') {
     throw new AppError(409, 'PAYMENT_PENDING', 'Order cannot be accepted before payment succeeds');

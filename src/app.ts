@@ -14,6 +14,9 @@ import { pool } from './lib/db.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { orderRoutes } from './modules/orders/routes.js';
 import { evalRoutes } from './modules/eval/routes.js';
+import { paymentRoutes } from './modules/payments/routes.js';
+import { riderRoutes } from './modules/riders/routes.js';
+import { redis } from './lib/redis.js';
 
 export async function buildApp() {
   const app = Fastify({
@@ -76,14 +79,28 @@ export async function buildApp() {
     reply.code(404).send({ error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.url} not found` } }),
   );
 
+  app.get('/', { schema: { hide: true } }, async () => ({
+    name: 'Tomato Live API',
+    docs: '/docs',
+    health: '/health',
+  }));
+
+  // Database must answer (else Render restarts us). Redis is reported but, with a 1 s cap,
+  // never blocks the check: ioredis queues commands while reconnecting.
   app.get('/health', { schema: { hide: true } }, async () => {
     await pool.query('SELECT 1');
-    return { ok: true };
+    const redisOk = await Promise.race([
+      redis.ping().then(() => true).catch(() => false),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 1000)),
+    ]);
+    return { ok: true, db: true, redis: redisOk };
   });
 
   await app.register(authRoutes);
   await app.register(orderRoutes);
   await app.register(evalRoutes);
+  await app.register(riderRoutes);
+  await app.register(paymentRoutes);
 
   return app;
 }

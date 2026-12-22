@@ -3,7 +3,7 @@ import { pool, withTx, type Tx } from '../../lib/db.js';
 import { AppError, forbidden, notFound } from '../../lib/errors.js';
 import type { AuthUser } from '../../lib/auth.js';
 import { bus, type OrderChanged } from '../../lib/bus.js';
-import { assertTransition, type OrderStatus } from './stateMachine.js';
+import { assertTransition, isAllowedNoOp, type OrderStatus } from './stateMachine.js';
 
 export type OrderRow = {
   id: string;
@@ -152,6 +152,7 @@ export async function transitionOrder(id: string, to: OrderStatus, user: AuthUse
     const r = await tx.query<OrderRow>('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id]);
     if (!r.rowCount) throw notFound('Order');
     const current = r.rows[0];
+    if (isAllowedNoOp(current, to, user)) return { order: current, change: null };
     assertTransition(current, to, user);
 
     const upd = await tx.query<OrderRow>(
@@ -172,9 +173,9 @@ export async function transitionOrder(id: string, to: OrderStatus, user: AuthUse
       actorId: user.sub,
       data: reason ? { reason } : {},
     });
-    const change: OrderChanged = { orderId: id, from: current.status, to, riderId: current.rider_id };
+    const change: OrderChanged | null = { orderId: id, from: current.status, to, riderId: current.rider_id };
     return { order: upd.rows[0], change };
   });
-  bus.emit('order.changed', change); // after commit, never before
+  if (change) bus.emit('order.changed', change); // after commit, never before
   return order;
 }

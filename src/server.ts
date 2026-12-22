@@ -2,8 +2,11 @@ import { buildApp } from './app.js';
 import { config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { seedAdmin } from './modules/auth/routes.js';
+import { startOfflineSweeper } from './modules/riders/locationStore.js';
+import { redis } from './lib/redis.js';
+import { pool } from './lib/db.js';
 
-// One deployable: the HTTP API, and (from Day 3) the dispatch worker, start in this process.
+// One deployable: the HTTP API, the offline sweeper and (from Day 3) the dispatch worker run in this process.
 async function main() {
   console.log('starting: running migrations');
   await migrate();
@@ -13,8 +16,12 @@ async function main() {
   await app.listen({ port: config.port, host: '0.0.0.0' });
   console.log(`starting: listening on port ${config.port}`);
 
+  const stopSweeper = startOfflineSweeper();
+
   const shutdown = async () => {
+    stopSweeper();
     await app.close();
+    await Promise.allSettled([redis.quit(), pool.end()]);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

@@ -32,7 +32,7 @@ describe('order state machine', () => {
   it('rejects every transition not in the table, even for admin', () => {
     for (const from of STATUSES) {
       for (const to of STATUSES) {
-        if (TRANSITIONS[from][to]) continue;
+        if (TRANSITIONS[from][to] || from === to) continue;
         expect(codeOf(() => assertTransition({ ...base, status: from }, to, admin))).toBe('INVALID_TRANSITION');
       }
     }

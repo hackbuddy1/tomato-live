@@ -21,6 +21,9 @@ export const config = {
   dispatchRadiusKm: Number(process.env.DISPATCH_RADIUS_KM ?? 5),
   riderOfflineSec: Number(process.env.RIDER_OFFLINE_SEC ?? 60),
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
+  // When a payment succeeds, move PLACED -> ACCEPTED automatically (the brief: "only accept
+  // the order after payment succeeds"). Set to false to make the restaurant accept by hand.
+  autoAcceptOnPayment: (process.env.AUTO_ACCEPT_ON_PAYMENT ?? 'true') === 'true',
 };
 
 if (process.env.NODE_ENV === 'production' && config.jwtSecret === 'dev-only-change-me') {
