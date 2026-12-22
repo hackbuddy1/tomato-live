@@ -16,6 +16,7 @@ import { orderRoutes } from './modules/orders/routes.js';
 import { evalRoutes } from './modules/eval/routes.js';
 import { paymentRoutes } from './modules/payments/routes.js';
 import { riderRoutes } from './modules/riders/routes.js';
+import { dispatchRoutes } from './modules/dispatch/routes.js';
 import { redis } from './lib/redis.js';
 
 export async function buildApp() {
@@ -100,6 +101,7 @@ export async function buildApp() {
   await app.register(orderRoutes);
   await app.register(evalRoutes);
   await app.register(riderRoutes);
+  await app.register(dispatchRoutes);
   await app.register(paymentRoutes);
 
   return app;

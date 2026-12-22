@@ -6,7 +6,7 @@ import { redis } from '../src/lib/redis.js';
 
 export async function setupApp(): Promise<FastifyInstance> {
   await migrate();
-  await pool.query('TRUNCATE users, orders, order_events, payment_events CASCADE');
+  await pool.query('TRUNCATE users, orders, order_events, payment_events, offers CASCADE');
   await redis.flushdb();
   const app = await buildApp();
   await app.ready();

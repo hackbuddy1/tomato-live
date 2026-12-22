@@ -51,6 +51,23 @@ Set `AUTO_ACCEPT_ON_PAYMENT=false` to make the restaurant accept by hand instead
 
 `POST /api/riders/:id/location` with `{ lat, lng, heading?, speed? }`, every ~5 s. Each ping is one Redis round trip (GEOADD + ZADD + HSET in a MULTI) and never touches Postgres. A sweeper removes riders silent for 60 s from the GEO set, so they stop being offered orders. `GET /api/riders/nearby?lat=&lng=&radius_km=` (admin) returns the closest online riders.
 
+## Dispatch (queue-driven, 30 s offers)
+
+Marking an order `READY` only puts a job on a BullMQ queue; a background worker (10 jobs in parallel) does the assignment, never the HTTP request.
+
+1. The worker asks Redis GEO for the nearest online riders within 5 km (10 km after a few empty tries).
+2. It reserves a capacity slot on the closest rider who has room and creates one offer that expires in 30 s.
+3. The rider sees it at `GET /api/riders/:id/offers` and calls `POST /api/riders/:id/offers/:offerId/accept`.
+4. If 30 s pass, or the rider rejects or goes offline, the offer ends, the slot is freed and the next rider is asked.
+
+**No double assignment.** Every write locks the order row first; a partial unique index allows one `PENDING` and one `ACCEPTED` offer per order; assignment is `UPDATE ... WHERE rider_id IS NULL`.
+
+**No over-capacity.** Slots are reserved with a conditional `UPDATE riders ... WHERE active_load + reserved < capacity`, and a `CHECK (active_load + reserved <= capacity)` constraint makes over-capacity impossible in the database.
+
+**Late accept.** The database clock decides. An accept after `expires_at` gets 409 `OFFER_EXPIRED`, the offer is marked expired, the slot freed, and the order goes to the next rider.
+
+**Self-healing.** A reconciler runs every 5 s from Postgres (the source of truth): it expires overdue offers and re-queues READY orders with no live offer, so a Redis restart that loses queued jobs is repaired within seconds.
+
 ## Order state machine
 
 ```
@@ -68,11 +85,11 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 | M1 | Auth, roles, validation, error format | Done |
 | M2 | State machine, idempotent order creation | Done |
 | M3 | Rider location store, offline detection | Done |
-| M4 | Queue-driven dispatch, 30 s offers, concurrency safety | Planned (Day 3) |
+| M4 | Queue-driven dispatch, 30 s offers, concurrency safety | Done |
 | M5 | Live tracking (SSE) with ETA | Planned (Day 4) |
 | M6 | Signed payment webhook | Done |
 | M7 | AI support with tool calls | Planned (Day 4) |
-| G1 | Dispatch race integration tests | Planned |
+| G1 | Dispatch race integration tests | Done (tests/dispatch.test.ts) |
 | G2 | Simulator (200 orders, 100 riders) | Planned |
 
 ## AI usage log
@@ -81,3 +98,4 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 |------|------|---------------------|----------------------------------|
 | 21 Dec | Claude | Day 1 scaffold: project setup, schema, auth, order routes, state machine, tests | Created the GitHub repo and pushed the code. Set up hosting myself: Neon Postgres (Singapore, direct non-pooled connection), Render Key Value with noeviction, Render web service with env vars. First deploy hung with no logs; reported it, applied the fix (tsx missing from production dependencies) and redeployed. Tested on the live /docs page: created actors, placed an order (201, total 240 computed by the server), sent the same request again and got 200 with the same order id. |
 | 22 Dec | Claude | Day 2: payment webhook (HMAC, replay checks), Redis GEO location store, offline sweeper, tests | Reviewed every changed file in the VS Code Source Control diff before committing (signature check, payment processing, location store). Pushed and confirmed the Render deploy ran migration 002. Live health check showed redis: true. Paid my test order with the signed webhook script: 200, order became PAID and ACCEPTED. Sent a forged signature from the docs page: rejected with 401 INVALID_SIGNATURE. Pinged a rider (202, ONLINE), waited 70 s, saw OFFLINE, pinged again and it came back ONLINE. |
+| 22 Dec | Claude | Day 3: dispatch worker (BullMQ), offers with 30 s expiry, accept/reject, capacity reservation, reconciler, race tests | |

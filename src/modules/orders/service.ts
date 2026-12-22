@@ -161,6 +161,16 @@ export async function transitionOrder(id: string, to: OrderStatus, user: AuthUse
        WHERE id = $1 RETURNING *`,
       [id, to, reason ?? null],
     );
+    // A cancelled order withdraws its live offer and frees that rider's reserved slot.
+    if (to === 'CANCELLED') {
+      const withdrawn = await tx.query(
+        "UPDATE offers SET status = 'CANCELLED', responded_at = now() WHERE order_id = $1 AND status = 'PENDING' RETURNING rider_id",
+        [id],
+      );
+      for (const w of withdrawn.rows) {
+        await tx.query('UPDATE riders SET reserved = reserved - 1 WHERE user_id = $1 AND reserved > 0', [w.rider_id]);
+      }
+    }
     // Finished or cancelled orders free one slot of the rider's capacity.
     if ((to === 'DELIVERED' || to === 'CANCELLED') && current.rider_id) {
       await tx.query('UPDATE riders SET active_load = active_load - 1 WHERE user_id = $1 AND active_load > 0', [
