@@ -192,7 +192,7 @@ async function main() {
 
     // 12. AI support, grounded in the real status.
     const ai = await call('POST', '/api/support/ask', { token: customer.token, body: { question: 'Where is my order?', order_id: orderId } });
-    check('AI support answers from real data', ai.json?.status === 'PICKED_UP' && String(ai.json?.answer).includes('PICKED_UP'), `${ai.json?.source}: "${ai.json?.answer}"`);
+    check('AI support answers from real data', ai.json?.status === 'PICKED_UP' && String(ai.json?.answer).includes('PICKED_UP'), `${ai.json?.source}: "${ai.json?.answer}"${ai.json?.note ? `  NOTE: ${ai.json.note}` : ''}`);
     const why = await call('POST', '/api/support/ask', { token: customer.token, body: { question: 'Why is it taking so long?', order_id: orderId } });
     check('AI support explains delay status', Boolean(why.json?.delay?.reason_code), `${why.json?.delay?.reason_code}`);
 

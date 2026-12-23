@@ -38,7 +38,9 @@ async function generate(model: string, key: string, contents: Content[]) {
     }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (res.status === 404) return { notFound: true as const };
+  // 404: model id not available. 429/500/503: that model is rate-limited or overloaded right now.
+  // In all these cases the next model in the list may still work.
+  if ([404, 429, 500, 503].includes(res.status)) return { skip: res.status };
   if (!res.ok) throw new LlmUnavailable(`Gemini HTTP ${res.status}`);
   const json = (await res.json()) as { candidates?: { content?: Content }[] };
   const content = json.candidates?.[0]?.content;
@@ -59,9 +61,11 @@ export async function askGemini(question: string, orderId: string | null, user: 
 
   for (let round = 0; round < 6; round++) {
     let out = await generate(model, key, contents);
-    while ('notFound' in out) {
-      modelList = modelList.slice(1); // that model id is not available: try the next one
-      if (!modelList.length) throw new LlmUnavailable('No Gemini model available');
+    const skipped: string[] = [];
+    while ('skip' in out) {
+      skipped.push(`${model}: HTTP ${out.skip}`);
+      modelList = modelList.slice(1); // try the next model in the list
+      if (!modelList.length) throw new LlmUnavailable(`no Gemini model answered (${skipped.join(', ')})`);
       model = modelList[0];
       out = await generate(model, key, contents);
     }
