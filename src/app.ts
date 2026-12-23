@@ -17,6 +17,8 @@ import { evalRoutes } from './modules/eval/routes.js';
 import { paymentRoutes } from './modules/payments/routes.js';
 import { riderRoutes } from './modules/riders/routes.js';
 import { dispatchRoutes } from './modules/dispatch/routes.js';
+import { trackingRoutes } from './modules/tracking/routes.js';
+import { supportRoutes } from './modules/support/routes.js';
 import { redis } from './lib/redis.js';
 
 export async function buildApp() {
@@ -24,6 +26,8 @@ export async function buildApp() {
     logger: process.env.NODE_ENV === 'test' ? false : { level: process.env.LOG_LEVEL ?? 'info' },
     // keep the raw body available later for webhook signature checks
     bodyLimit: 256 * 1024,
+    // Open SSE streams would otherwise keep the server from shutting down on redeploy.
+    forceCloseConnections: true,
   });
 
   app.setValidatorCompiler(validatorCompiler);
@@ -102,6 +106,8 @@ export async function buildApp() {
   await app.register(evalRoutes);
   await app.register(riderRoutes);
   await app.register(dispatchRoutes);
+  await app.register(trackingRoutes);
+  await app.register(supportRoutes);
   await app.register(paymentRoutes);
 
   return app;

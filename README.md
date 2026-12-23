@@ -68,6 +68,37 @@ Marking an order `READY` only puts a job on a BullMQ queue; a background worker 
 
 **Self-healing.** A reconciler runs every 5 s from Postgres (the source of truth): it expires overdue offers and re-queues READY orders with no live offer, so a Redis restart that loses queued jobs is repaired within seconds.
 
+## Live tracking (SSE)
+
+`GET /api/orders/:id/track` is a Server-Sent Events stream. Browsers cannot set headers on `EventSource`, so the JWT can also go in the query string:
+
+```js
+const es = new EventSource(`https://tomato-live.onrender.com/api/orders/${orderId}/track?token=${jwt}`);
+es.addEventListener('location', (e) => console.log(JSON.parse(e.data))); // rider position + fresh ETA
+```
+
+| Event | When | Payload |
+|-------|------|---------|
+| `snapshot` | on connect | status, rider location, ETA, delay info |
+| `assigned` | a rider accepts | rider, ETA |
+| `location` | every rider ping (~5 s) | rider lat/lng/speed, recalculated ETA |
+| `status` | any status change | new status, ETA |
+| `end` | delivered or cancelled | final status |
+
+A comment line every 15 s keeps proxies from closing idle streams; `retry: 3000` makes browsers reconnect. Events fan out through Redis pub/sub (`track:<orderId>`), so several app instances can serve streams.
+
+**ETA** = straight-line distance x 1.3 (road factor) / speed, where speed is the rider's measured speed if plausible (8 to 45 km/h), else 20 km/h. Each phase adds what is left: kitchen time (15 min after acceptance), finding a rider, rider to restaurant, 2 min handover, restaurant to customer. It recalculates on every ping.
+
+## AI support
+
+`POST /api/support/ask` with `{ "question": "Where is my order?", "order_id"?: "..." }` (customer or admin; a customer without `order_id` gets their latest order).
+
+* Gemini answers through **function calls only**: `get_order_status`, `get_order_timeline`, `get_rider_location`, `get_eta`, `get_delay_analysis`, `list_recent_orders`. Each tool checks the asker may see that order.
+* **Never invents a status:** the reply's `status` field always comes from the database, and the model's text is checked: it must name the real current status and no status the order has never been in. Otherwise it is discarded and a data-only answer is returned (`source: "template"`). The same happens when the model is unavailable or rate-limited.
+* `GET /api/ops/delays` (admin): every active order with a classified delay reason (`KITCHEN_DELAY`, `NO_RIDERS_NEARBY`, `RIDERS_DECLINING`, `RIDER_SLOW_TO_RESTAURANT`, `RIDER_OFFLINE`, `SLOW_DELIVERY`, `PAYMENT_PENDING`, `ON_TRACK`) plus counts per reason. Classification is rule-based over the order's event timestamps, so every label is traceable.
+
+Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) to enable the model.
+
 ## Order state machine
 
 ```
@@ -86,9 +117,9 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 | M2 | State machine, idempotent order creation | Done |
 | M3 | Rider location store, offline detection | Done |
 | M4 | Queue-driven dispatch, 30 s offers, concurrency safety | Done |
-| M5 | Live tracking (SSE) with ETA | Planned (Day 4) |
+| M5 | Live tracking (SSE) with ETA | Done |
 | M6 | Signed payment webhook | Done |
-| M7 | AI support with tool calls | Planned (Day 4) |
+| M7 | AI support with tool calls | Done |
 | G1 | Dispatch race integration tests | Done (tests/dispatch.test.ts) |
 | G2 | Simulator (200 orders, 100 riders) | Planned |
 
@@ -99,3 +130,4 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 | 21 Dec | Claude | Day 1 scaffold: project setup, schema, auth, order routes, state machine, tests | Created the GitHub repo and pushed the code. Set up hosting myself: Neon Postgres (Singapore, direct non-pooled connection), Render Key Value with noeviction, Render web service with env vars. First deploy hung with no logs; reported it, applied the fix (tsx missing from production dependencies) and redeployed. Tested on the live /docs page: created actors, placed an order (201, total 240 computed by the server), sent the same request again and got 200 with the same order id. |
 | 22 Dec | Claude | Day 2: payment webhook (HMAC, replay checks), Redis GEO location store, offline sweeper, tests | Reviewed every changed file in the VS Code Source Control diff before committing (signature check, payment processing, location store). Pushed and confirmed the Render deploy ran migration 002. Live health check showed redis: true. Paid my test order with the signed webhook script: 200, order became PAID and ACCEPTED. Sent a forged signature from the docs page: rejected with 401 INVALID_SIGNATURE. Pinged a rider (202, ONLINE), waited 70 s, saw OFFLINE, pinged again and it came back ONLINE. |
 | 22 Dec | Claude | Day 3: dispatch worker (BullMQ), offers with 30 s expiry, accept/reject, capacity reservation, reconciler, race tests, live-check script | Committed and deployed Day 3, then ran npm run live-check against the live Render URL: 13/13 checks passed. Saw READY not assign inside the request, the worker offer the order to the nearest rider in 0.3 s, the offer move to the next rider after exactly 30 s, a late accept rejected with 409 OFFER_EXPIRED, another rider blocked from stealing the offer (404), a double tap on accept stay harmless, and the rider's capacity freed after delivery. |
+| 23 Dec | Claude | Day 4: SSE tracking hub (Redis pub/sub), ETA model, Gemini tool-calling support bot with grounding check, delay classifier, ops delay report, tests | |

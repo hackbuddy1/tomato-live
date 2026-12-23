@@ -4,6 +4,7 @@ import { migrate } from './db/migrate.js';
 import { seedAdmin } from './modules/auth/routes.js';
 import { startOfflineSweeper } from './modules/riders/locationStore.js';
 import { startDispatch } from './modules/dispatch/queue.js';
+import { startTracking } from './modules/tracking/hub.js';
 import { redis } from './lib/redis.js';
 import { pool } from './lib/db.js';
 
@@ -20,10 +21,13 @@ async function main() {
   const stopSweeper = startOfflineSweeper();
   const stopDispatch = startDispatch();
   console.log('starting: dispatch worker running');
+  const stopTracking = startTracking();
+  console.log('starting: live tracking hub running');
 
   const shutdown = async () => {
     stopSweeper();
     await stopDispatch();
+    await stopTracking();
     await app.close();
     await Promise.allSettled([redis.quit(), pool.end()]);
     process.exit(0);

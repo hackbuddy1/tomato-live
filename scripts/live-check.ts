@@ -1,5 +1,5 @@
 // End-to-end check of a running deployment: order -> payment -> READY -> offer -> late accept
-// rejected -> next rider accepts -> pickup -> delivery. Riders keep pinging every 5 s meanwhile.
+// rejected -> next rider accepts -> live tracking stream -> AI support -> pickup -> delivery. Riders keep pinging every 5 s meanwhile.
 // Usage: npm run live-check -- [baseUrl]      (default http://localhost:3000)
 import { randomUUID } from 'node:crypto';
 import { computeSignature } from '../src/modules/payments/signature.js';
@@ -32,6 +32,39 @@ async function call(method: string, path: string, opts: { token?: string; body?:
     /* not JSON, e.g. a 502 page while the app wakes up */
   }
   return { status: res.status, json };
+}
+
+// Minimal SSE reader on top of fetch: collects events in the background.
+function openStream(url: string) {
+  const ctrl = new AbortController();
+  const events: { event: string; data: any }[] = [];
+  (async () => {
+    const res = await fetch(url, { signal: ctrl.signal });
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const ev = block.match(/^event: (.+)$/m)?.[1];
+        const data = block.match(/^data: (.+)$/m)?.[1];
+        if (ev && data) events.push({ event: ev, data: JSON.parse(data) });
+      }
+    }
+  })().catch(() => {});
+  return {
+    events,
+    async waitFor(pred: (e: typeof events) => boolean, ms: number) {
+      const end = Date.now() + ms;
+      while (!pred(events) && Date.now() < end) await sleep(200);
+    },
+    close: () => ctrl.abort(),
+  };
 }
 
 async function main() {
@@ -140,10 +173,34 @@ async function main() {
     const again = await call('POST', `/api/riders/${second.rider.id}/offers/${second.offer.offer_id}/accept`, { token: second.rider.token });
     check('double tap on accept is harmless', again.status === 200 && again.json?.order?.rider_id === second.rider.id);
 
-    // 10. Pickup and delivery by the assigned rider.
+    // 10. Open the live tracking stream (SSE) as the customer, like a phone app would.
+    const sse = openStream(`${BASE}/api/orders/${orderId}/track?token=${customer.token}`);
+    await sse.waitFor((evs) => evs.some((e) => e.event === 'snapshot'), 10_000);
+    const snap = sse.events.find((e) => e.event === 'snapshot');
+    check('tracking stream sends a snapshot', Boolean(snap), snap ? `status ${snap.data.status}, ETA ${snap.data.eta?.eta_minutes} min` : 'none');
+
+    // 11. Pickup, then the rider rides halfway to the customer.
     const picked = await call('POST', `/api/orders/${orderId}/status`, { token: second.rider.token, body: { status: 'PICKED_UP' } });
+    const o = (await call('GET', `/api/orders/${orderId}`, { token: customer.token })).json;
+    const mid = { lat: (o.pickup.lat + o.dropoff.lat) / 2, lng: (o.pickup.lng + o.dropoff.lng) / 2, speed: 6 };
+    second.rider.location = mid; // the background pinger now reports the new position
+    await call('POST', `/api/riders/${second.rider.id}/location`, { token: second.rider.token, body: mid });
+    await sse.waitFor((evs) => evs.some((e) => e.event === 'location' && e.data.status === 'PICKED_UP'), 10_000);
+    const moving = sse.events.filter((e) => e.event === 'location' && e.data.status === 'PICKED_UP').pop();
+    check('stream pushes rider location with a fresh ETA', Boolean(moving?.data?.eta?.eta_minutes), moving ? `ETA ${moving.data.eta.eta_minutes} min, ${moving.data.eta.phase}` : 'no location event');
+    check('stream pushes the status change', sse.events.some((e) => e.event === 'status' && e.data.status === 'PICKED_UP'));
+
+    // 12. AI support, grounded in the real status.
+    const ai = await call('POST', '/api/support/ask', { token: customer.token, body: { question: 'Where is my order?', order_id: orderId } });
+    check('AI support answers from real data', ai.json?.status === 'PICKED_UP' && String(ai.json?.answer).includes('PICKED_UP'), `${ai.json?.source}: "${ai.json?.answer}"`);
+    const why = await call('POST', '/api/support/ask', { token: customer.token, body: { question: 'Why is it taking so long?', order_id: orderId } });
+    check('AI support explains delay status', Boolean(why.json?.delay?.reason_code), `${why.json?.delay?.reason_code}`);
+
     const delivered = await call('POST', `/api/orders/${orderId}/status`, { token: second.rider.token, body: { status: 'DELIVERED' } });
     check('pickup and delivery', picked.json?.status === 'PICKED_UP' && delivered.json?.status === 'DELIVERED');
+    await sse.waitFor((evs) => evs.some((e) => e.event === 'end'), 10_000);
+    check('stream ends on delivery', sse.events.some((e) => e.event === 'end'));
+    sse.close();
 
     const riderAfter = await call('GET', `/api/riders/${second.rider.id}`, { token: second.rider.token });
     check('rider capacity freed after delivery', riderAfter.json?.active_load === 0, `active_load ${riderAfter.json?.active_load}`);
