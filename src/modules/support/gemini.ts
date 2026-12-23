@@ -26,22 +26,35 @@ function models() {
   return [...new Set(list)];
 }
 
-async function generate(model: string, key: string, contents: Content[]) {
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents,
-      tools: [{ functionDeclarations: toolDeclarations }],
-      generationConfig: { temperature: 0.2 },
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  // 404: model id not available. 429/500/503: that model is rate-limited or overloaded right now.
-  // In all these cases the next model in the list may still work.
-  if ([404, 429, 500, 503].includes(res.status)) return { skip: res.status };
-  if (!res.ok) throw new LlmUnavailable(`Gemini HTTP ${res.status}`);
+// Support questions are simple lookups, so ask for little "thinking": it cuts latency a lot.
+// Gemini 3 models take thinkingLevel; Gemini 2.5 models take thinkingBudget (0 = off).
+function thinkingFor(model: string) {
+  if (model.startsWith('gemini-3')) return { thinkingConfig: { thinkingLevel: 'low' } };
+  if (model.startsWith('gemini-2.5-flash')) return { thinkingConfig: { thinkingBudget: 0 } };
+  return {};
+}
+
+async function generate(model: string, key: string, contents: Content[], timeoutMs: number) {
+  let res: Response;
+  try {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM }] },
+        contents,
+        tools: [{ functionDeclarations: toolDeclarations }],
+        generationConfig: { temperature: 0.2, ...thinkingFor(model) },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    // Timeout or network error: let the caller try the next model.
+    return { skip: (e as Error).name === 'TimeoutError' ? 'timeout' : 'network error' };
+  }
+  // Any error status (model missing, overloaded, rate-limited, or rejecting an option) means
+  // this model can't answer right now; the next model in the list may.
+  if (!res.ok) return { skip: `HTTP ${res.status}` };
   const json = (await res.json()) as { candidates?: { content?: Content }[] };
   const content = json.candidates?.[0]?.content;
   if (!content?.parts) throw new LlmUnavailable('Gemini returned no content');
@@ -58,16 +71,21 @@ export async function askGemini(question: string, orderId: string | null, user: 
   ];
   let modelList = models();
   let model = modelList[0];
+  const deadline = Date.now() + 30_000; // never keep a customer waiting more than ~30 s
+  const skipped: string[] = [];
+  const left = () => deadline - Date.now();
 
   for (let round = 0; round < 6; round++) {
-    let out = await generate(model, key, contents);
-    const skipped: string[] = [];
+    if (left() < 2000) throw new LlmUnavailable(`out of time (${skipped.join(', ') || 'slow responses'})`);
+    let out = await generate(model, key, contents, Math.min(15_000, left()));
     while ('skip' in out) {
-      skipped.push(`${model}: HTTP ${out.skip}`);
+      skipped.push(`${model}: ${out.skip}`);
       modelList = modelList.slice(1); // try the next model in the list
-      if (!modelList.length) throw new LlmUnavailable(`no Gemini model answered (${skipped.join(', ')})`);
+      if (!modelList.length || left() < 2000) {
+        throw new LlmUnavailable(`no Gemini model answered (${skipped.join(', ')})`);
+      }
       model = modelList[0];
-      out = await generate(model, key, contents);
+      out = await generate(model, key, contents, Math.min(15_000, left()));
     }
     const parts = out.content.parts;
     const calls = parts.filter((p) => p.functionCall);

@@ -171,6 +171,29 @@ describe('AI support', () => {
     expect(body.tools_used).toContain('get_order_status');
   });
 
+  it('moves to the next model when one times out or is overloaded', async () => {
+    const { id } = await assignedOrder();
+    process.env.GEMINI_API_KEY = 'test-key';
+    const realFetch = globalThis.fetch;
+    const seen: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const u = String(url);
+      if (!u.includes('generativelanguage')) return realFetch(url, init);
+      const model = u.match(/models\/([^:]+):/)![1];
+      seen.push(model);
+      if (seen.length === 1) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      if (seen.length === 2) return new Response('{}', { status: 503 });
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'A partner is collecting your food. Status: READY.' }] } }] }),
+        { status: 200 },
+      );
+    });
+    const body = (await ask('Where is my order?', id)).json();
+    expect(new Set(seen).size).toBe(3); // three different models tried
+    expect(body.source).toBe('gemini');
+    expect(body.model).toBe(seen[2]);
+  });
+
   it('discards a model answer that invents a status', async () => {
     const { id } = await assignedOrder();
     process.env.GEMINI_API_KEY = 'test-key';
