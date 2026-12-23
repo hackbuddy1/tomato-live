@@ -117,6 +117,17 @@ describe('live tracking (SSE)', () => {
   });
 });
 
+describe('Gemini model ranking', () => {
+  it('prefers stable, fast, newest Flash models and skips special-purpose ones', async () => {
+    const { rankModels } = await import('../src/modules/support/gemini.js');
+    const ranked = rankModels([
+      'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-3.9-flash-preview',
+      'gemini-3.8-flash-image', 'gemini-3.1-pro', 'gemini-3.8-flash-tts',
+    ]);
+    expect(ranked).toEqual(['gemini-3.8-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.9-flash-preview']);
+  });
+});
+
 describe('AI support', () => {
   const ask = (question: string, orderId?: string, token = actors.customers[0].token) =>
     app.inject({ method: 'POST', url: '/api/support/ask', headers: auth(token), payload: { question, ...(orderId ? { order_id: orderId } : {}) } });
@@ -159,6 +170,7 @@ describe('AI support', () => {
     let round = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (!String(url).includes('generativelanguage')) return realFetch(url, init);
+      if (!String(url).includes(':generateContent')) return new Response('{}', { status: 404 }); // ListModels
       round++;
       const reply =
         round === 1
@@ -179,6 +191,7 @@ describe('AI support', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const u = String(url);
       if (!u.includes('generativelanguage')) return realFetch(url, init);
+      if (!u.includes(':generateContent')) return new Response('{}', { status: 404 }); // ListModels
       const model = u.match(/models\/([^:]+):/)![1];
       seen.push(model);
       if (seen.length === 1) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
@@ -200,6 +213,7 @@ describe('AI support', () => {
     const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (!String(url).includes('generativelanguage')) return realFetch(url, init);
+      if (!String(url).includes(':generateContent')) return new Response('{}', { status: 404 }); // ListModels
       return new Response(
         JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'Good news, it was delivered! Status: DELIVERED.' }] } }] }),
         { status: 200 },

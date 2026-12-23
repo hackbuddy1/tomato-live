@@ -21,9 +21,47 @@ type Content = { role: string; parts: Part[] };
 
 export class LlmUnavailable extends Error {}
 
-function models() {
-  const list = [process.env.GEMINI_MODEL, 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-2.5-flash'].filter(Boolean) as string[];
-  return [...new Set(list)];
+// Which models to try, in order. Model ids change often (old ones get retired), so we ask
+// Google which models this key can use right now (ListModels), cache that for an hour, and
+// prefer the fast Flash-Lite models, then Flash. A fixed list is only the backup.
+const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-flash-latest'];
+let cached: { at: number; list: string[] } | null = null;
+
+const version = (id: string) => Number(id.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0);
+
+export function rankModels(ids: string[]) {
+  const usable = ids.filter((id) => /flash/.test(id) && !/(image|tts|audio|live|embedding|thinking|exp)/.test(id));
+  const score = (id: string) =>
+    (id.includes('preview') ? 0 : 1000) + // stable before preview
+    (id.includes('lite') ? 100 : 0) + // fast models first
+    version(id); // newest first
+  return usable.sort((a, b) => score(b) - score(a));
+}
+
+async function models(key: string) {
+  if (!cached || Date.now() - cached.at > 3600_000) {
+    let list: string[] = [];
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+        headers: { 'x-goog-api-key': key },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { models?: { name: string; supportedGenerationMethods?: string[] }[] };
+        list = rankModels(
+          (json.models ?? [])
+            .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+            .map((m) => m.name.replace(/^models\//, '')),
+        );
+      }
+    } catch {
+      /* fall back to the fixed list */
+    }
+    // A failed lookup uses the fixed list but asks Google again after 5 minutes instead of an hour.
+    cached = list.length ? { at: Date.now(), list } : { at: Date.now() - 3300_000, list: FALLBACK_MODELS };
+  }
+  const preferred = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : [];
+  return [...new Set([...preferred, ...cached.list])].slice(0, 4); // at most 4 tries per question
 }
 
 // Support questions are simple lookups, so ask for little "thinking": it cuts latency a lot.
@@ -69,7 +107,7 @@ export async function askGemini(question: string, orderId: string | null, user: 
   const contents: Content[] = [
     { role: 'user', parts: [{ text: `Order in question: ${orderId ?? 'not specified'}\nCustomer question: ${question}` }] },
   ];
-  let modelList = models();
+  let modelList = await models(key);
   let model = modelList[0];
   const deadline = Date.now() + 30_000; // never keep a customer waiting more than ~30 s
   const skipped: string[] = [];
