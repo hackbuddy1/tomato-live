@@ -71,11 +71,11 @@ async function main() {
   console.log(`Checking ${BASE}\n`);
 
   // 1. Wake the app up (free instances sleep) and check health.
-  let health = await call('GET', '/health').catch(() => ({ status: 0, json: null }));
+  let health = await call('GET', '/health/deep').catch(() => ({ status: 0, json: null }));
   for (let i = 0; i < 6 && health.status !== 200; i++) {
     console.log('     app is waking up, waiting 15 s...');
     await sleep(15_000);
-    health = await call('GET', '/health').catch(() => ({ status: 0, json: null }));
+    health = await call('GET', '/health/deep').catch(() => ({ status: 0, json: null }));
   }
   check('health', health.status === 200 && health.json?.redis === true, JSON.stringify(health.json));
   if (health.status !== 200) return;

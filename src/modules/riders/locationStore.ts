@@ -1,6 +1,7 @@
 import { redis } from '../../lib/redis.js';
 import { bus } from '../../lib/bus.js';
 import { config } from '../../config.js';
+import { markActive } from '../../lib/activity.js';
 
 // Rider live locations live only in Redis, never in Postgres:
 //   riders:geo         GEO set (a sorted set with geohash scores) -> nearest-rider queries in O(log N + M)
@@ -26,6 +27,7 @@ export async function updateLocation(riderId: string, p: RiderPoint, now = Date.
     .expire(locKey(riderId), 24 * 3600)
     .exec();
   bus.emit('rider.location', { riderId, ...p, ts: now });
+  await markActive();
 }
 
 // Bulk version used by the test hook so freshly created riders are online at once.

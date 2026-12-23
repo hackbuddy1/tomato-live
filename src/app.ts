@@ -90,15 +90,21 @@ export async function buildApp() {
     health: '/health',
   }));
 
-  // Database must answer (else Render restarts us). Redis is reported but, with a 1 s cap,
-  // never blocks the check: ioredis queues commands while reconnecting.
-  app.get('/health', { schema: { hide: true } }, async () => {
-    await pool.query('SELECT 1');
-    const redisOk = await Promise.race([
+  const redisPing = () =>
+    Promise.race([
       redis.ping().then(() => true).catch(() => false),
       new Promise<boolean>((r) => setTimeout(() => r(false), 1000)),
     ]);
-    return { ok: true, db: true, redis: redisOk };
+
+  // Liveness check for Render and the uptime pinger. It deliberately does NOT query Postgres:
+  // Render calls it every few seconds, and a query each time would keep the free Neon database
+  // awake around the clock and use up its monthly compute allowance.
+  app.get('/health', { schema: { hide: true } }, async () => ({ ok: true, redis: await redisPing() }));
+
+  // Full check including the database, for humans and the live-check script.
+  app.get('/health/deep', { schema: { hide: true } }, async () => {
+    await pool.query('SELECT 1');
+    return { ok: true, db: true, redis: await redisPing() };
   });
 
   await app.register(authRoutes);

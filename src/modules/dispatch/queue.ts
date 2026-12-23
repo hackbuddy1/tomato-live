@@ -3,6 +3,7 @@ import { createRedis, redis } from '../../lib/redis.js';
 import { bus, type OrderChanged } from '../../lib/bus.js';
 import { pool } from '../../lib/db.js';
 import { config } from '../../config.js';
+import { isActive, markActive } from '../../lib/activity.js';
 import { addEvent } from '../orders/service.js';
 import {
   createOfferForOrder,
@@ -32,6 +33,7 @@ const getQueue = () =>
 // Job ids may not contain ':' in BullMQ, so ids use '-'. A job id that is already queued is not
 // added twice, which de-duplicates bursts of triggers for the same order.
 export async function enqueueDispatch(orderId: string, opts: { attempt?: number; delayMs?: number; jobId?: string } = {}) {
+  await markActive();
   await getQueue().add(
     'dispatch',
     { orderId, attempt: opts.attempt ?? 0 } satisfies DispatchJob,
@@ -76,7 +78,9 @@ export async function processJob(job: Job) {
 
 // Reconciler: every few seconds, re-derive what should be happening from Postgres. Redis on the
 // free plan is in-memory, so a restart can lose queued jobs; this loop repairs that within seconds.
-export async function reconcile() {
+export async function reconcile(force = false) {
+  // Idle system: skip, so the database can sleep (see lib/activity.ts).
+  if (!force && !(await isActive())) return;
   const lock = await redis.set('lock:dispatch-reconcile', '1', 'PX', 4000, 'NX');
   if (!lock) return;
   for (const offerId of await overdueOfferIds()) {
@@ -112,6 +116,8 @@ export function startDispatch() {
   bus.on('rider.offline', onOfflineSafe);
   const timer = setInterval(() => reconcile().catch((e) => console.error('reconcile failed', e)), 5000);
   timer.unref();
+  // One full pass at startup repairs anything left over from before a restart.
+  reconcile(true).catch((e) => console.error('startup reconcile failed', e));
 
   return async () => {
     clearInterval(timer);
