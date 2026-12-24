@@ -4,7 +4,9 @@ import { requireAuth } from '../../lib/auth.js';
 import { forbidden } from '../../lib/errors.js';
 import { bus } from '../../lib/bus.js';
 import { getOrderRow, toOrderJson } from '../orders/service.js';
-import { acceptOffer, endOffer, listOffers } from './service.js';
+import { acceptOffer, endOffer, listOffers, measureSurge } from './service.js';
+import { findNearby } from '../riders/locationStore.js';
+import { config } from '../../config.js';
 
 const riderParams = z.object({ id: z.uuid() });
 const offerParams = z.object({ id: z.uuid(), offerId: z.uuid() });
@@ -50,6 +52,27 @@ export const dispatchRoutes: FastifyPluginAsyncZod = async (app) => {
       const orderId = await endOffer(req.params.offerId, 'rejected', req.params.id);
       if (orderId && orderId !== 'early') bus.emit('order.needs_rider', { orderId });
       return { rejected: Boolean(orderId) };
+    },
+  );
+
+  app.get(
+    '/api/surge',
+    {
+      preHandler: requireAuth(),
+      schema: {
+        tags: ['dispatch'],
+        summary: 'Demand vs supply around a point: normal / busy / surge, with a price multiplier',
+        querystring: z.object({
+          lat: z.coerce.number().min(-90).max(90),
+          lng: z.coerce.number().min(-180).max(180),
+          radius_km: z.coerce.number().min(0.5).max(20).default(config.dispatchRadiusKm),
+        }),
+      },
+    },
+    async (req) => {
+      const { lat, lng, radius_km } = req.query;
+      const riders = await findNearby(lat, lng, radius_km, 200);
+      return { ...(await measureSurge(lat, lng, radius_km, riders.map((r) => r.id))), online_riders: riders.length };
     },
   );
 };

@@ -4,6 +4,7 @@ import { config } from '../../config.js';
 import { addEvent } from '../orders/service.js';
 import { findNearby } from '../riders/locationStore.js';
 import { bus } from '../../lib/bus.js';
+import { rankCandidates, surgeLevel, type Surge, type Trip } from './surge.js';
 
 // HOW DOUBLE ASSIGNMENT IS PREVENTED (four layers, each enough on its own for its case):
 // 1. Every write path locks the order row first (SELECT ... FOR UPDATE), so work on one order is
@@ -35,18 +36,63 @@ export type DispatchResult =
   | { status: 'no_rider' }
   | { status: 'skip'; reason: string };
 
+// Demand and supply around a point: READY orders waiting for a rider, and free capacity slots
+// of the online riders the GEO query found.
+export async function measureSurge(lat: number, lng: number, radiusKm: number, riderIds: string[]): Promise<Surge> {
+  const d = radiusKm / 111;
+  const dLng = radiusKm / (111 * Math.cos((lat * Math.PI) / 180));
+  const [demand, supply] = await Promise.all([
+    pool.query(
+      `SELECT count(*)::int AS n FROM orders
+       WHERE status = 'READY' AND rider_id IS NULL
+         AND pickup_lat BETWEEN $1 AND $2 AND pickup_lng BETWEEN $3 AND $4`,
+      [lat - d, lat + d, lng - dLng, lng + dLng],
+    ),
+    riderIds.length
+      ? pool.query(
+          'SELECT COALESCE(sum(capacity - active_load - reserved), 0)::int AS n FROM riders WHERE user_id = ANY($1::uuid[])',
+          [riderIds],
+        )
+      : Promise.resolve({ rows: [{ n: 0 }] }),
+  ]);
+  return surgeLevel(demand.rows[0].n, supply.rows[0].n);
+}
+
 export async function createOfferForOrder(orderId: string, attempt = 0): Promise<DispatchResult> {
   const pre = await pool.query(
-    'SELECT status, rider_id, pickup_lat, pickup_lng FROM orders WHERE id = $1',
+    'SELECT status, rider_id, pickup_lat, pickup_lng, drop_lat, drop_lng FROM orders WHERE id = $1',
     [orderId],
   );
   const o = pre.rows[0];
   if (!o || o.status !== 'READY' || o.rider_id) return { status: 'skip', reason: 'not dispatchable' };
 
   // Nearest online riders from Redis GEO. Widen the radius after a few empty attempts.
-  const radius = attempt >= 3 ? config.dispatchRadiusKm * 2 : config.dispatchRadiusKm;
-  const candidates = await findNearby(o.pickup_lat, o.pickup_lng, radius, 30);
+  let radius = attempt >= 3 ? config.dispatchRadiusKm * 2 : config.dispatchRadiusKm;
+  let candidates = await findNearby(o.pickup_lat, o.pickup_lng, radius, 30);
   if (!candidates.length) return { status: 'no_rider' };
+
+  // Surge-aware: when demand outruns free riders nearby, look a little further straight away.
+  let surge = await measureSurge(o.pickup_lat, o.pickup_lng, radius, candidates.map((c) => c.id));
+  if (surge.level === 'surge' && attempt < 3) {
+    radius = config.dispatchRadiusKm * 1.5;
+    candidates = await findNearby(o.pickup_lat, o.pickup_lng, radius, 30);
+    surge = await measureSurge(o.pickup_lat, o.pickup_lng, radius, candidates.map((c) => c.id));
+  }
+
+  // Batching: riders whose current order (not yet picked up) shares this route rank higher.
+  const next: Trip = { pickup: { lat: o.pickup_lat, lng: o.pickup_lng }, drop: { lat: o.drop_lat, lng: o.drop_lng } };
+  const active = await pool.query(
+    `SELECT id, rider_id, pickup_lat, pickup_lng, drop_lat, drop_lng FROM orders
+     WHERE rider_id = ANY($1::uuid[]) AND status = 'READY'`,
+    [candidates.map((c) => c.id)],
+  );
+  const activeByRider = new Map<string, (Trip & { orderId: string })[]>();
+  for (const a of active.rows) {
+    const list = activeByRider.get(a.rider_id) ?? [];
+    list.push({ orderId: a.id, pickup: { lat: a.pickup_lat, lng: a.pickup_lng }, drop: { lat: a.drop_lat, lng: a.drop_lng } });
+    activeByRider.set(a.rider_id, list);
+  }
+  const ranked = rankCandidates(candidates, activeByRider, next, surge);
 
   return withTx(async (tx) => {
     const locked = await tx.query('SELECT status, rider_id FROM orders WHERE id = $1 FOR UPDATE', [orderId]);
@@ -62,7 +108,7 @@ export async function createOfferForOrder(orderId: string, attempt = 0): Promise
     );
     const skip = new Set(recent.rows.map((r) => r.rider_id));
 
-    for (const c of candidates) {
+    for (const c of ranked) {
       if (skip.has(c.id)) continue;
       // Reserve one capacity slot. Succeeds only if the rider still has room: atomic under a row lock.
       const reserved = await tx.query(
@@ -74,13 +120,21 @@ export async function createOfferForOrder(orderId: string, attempt = 0): Promise
       if (!reserved.rowCount) continue;
 
       const ins = await tx.query<OfferRow>(
-        `INSERT INTO offers (order_id, rider_id, distance_km, expires_at)
-         VALUES ($1, $2, $3, now() + make_interval(secs => $4))
+        `INSERT INTO offers (order_id, rider_id, distance_km, expires_at, batch_with, surge_level)
+         VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5, $6)
          RETURNING *`,
-        [orderId, c.id, c.distance_km, config.offerTimeoutSec],
+        [orderId, c.id, c.distance_km, config.offerTimeoutSec, c.batch_with, surge.level],
       );
       await addEvent(tx, orderId, 'OFFER_SENT', {
-        data: { offer_id: ins.rows[0].id, rider_id: c.id, distance_km: c.distance_km, attempt },
+        data: {
+          offer_id: ins.rows[0].id,
+          rider_id: c.id,
+          distance_km: c.distance_km,
+          attempt,
+          surge: surge.level,
+          surge_ratio: surge.ratio,
+          ...(c.batch_with ? { batched_with: c.batch_with } : {}),
+        },
       });
       return { status: 'offered', offer: ins.rows[0] };
     }
@@ -189,7 +243,7 @@ export async function endOffer(
 
 export async function listOffers(riderId: string) {
   const r = await pool.query(
-    `SELECT f.id AS offer_id, f.order_id, f.expires_at, f.distance_km,
+    `SELECT f.id AS offer_id, f.order_id, f.expires_at, f.distance_km, f.batch_with, f.surge_level,
             o.total, o.pickup_lat, o.pickup_lng, o.drop_lat, o.drop_lng
      FROM offers f JOIN orders o ON o.id = f.order_id
      WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > now()
@@ -201,6 +255,8 @@ export async function listOffers(riderId: string) {
     order_id: x.order_id,
     expires_at: x.expires_at,
     distance_km: x.distance_km,
+    batch_with: x.batch_with, // set when this order shares a route with one the rider already has
+    surge: x.surge_level,
     total: x.total,
     pickup: { lat: x.pickup_lat, lng: x.pickup_lng },
     dropoff: { lat: x.drop_lat, lng: x.drop_lng },

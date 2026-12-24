@@ -1,6 +1,7 @@
 // Load simulator: N moving riders and M orders against a running deployment.
 //
-//   npm run simulate -- https://tomato-live.onrender.com --riders=100 --orders=300 --duration=120
+//   npx tsx scripts/simulate.ts https://tomato-live.onrender.com --riders=100 --orders=300 --duration=120
+// (Call it through npx, not "npm run": PowerShell drops the "--" that npm needs to pass flags on.)
 //
 // Every rider is an independent loop, like a real phone: it pings its location every 5 s,
 // polls for offers every 2 s, accepts most of them (ignores ~10% to exercise the 30 s timeout),
@@ -91,6 +92,7 @@ let acceptConflicts = 0;
 let lateAccepts = 0;
 let capacityViolations = 0;
 let running = true;
+let firstServerTime: string | null = null; // earliest order created_at, from the server's own clock
 
 function pct(xs: number[], p: number) {
   if (!xs.length) return 0;
@@ -171,6 +173,7 @@ async function placeOrder(customer: any, restaurant: any) {
   if (res.status !== 201) return;
   const orderId = res.json.id as string;
   orders.set(orderId, { created: Date.now(), accepts: 0 });
+  if (!firstServerTime || res.json.created_at < firstServerTime) firstServerTime = res.json.created_at;
 
   const raw = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment.succeeded', data: { order_id: orderId, amount: res.json.total } });
   const t = Math.floor(Date.now() / 1000);
@@ -259,7 +262,10 @@ async function main() {
     );
   }
 
-  const integrity = await http('GET eval/integrity', 'GET', `/api/eval/integrity?since=${encodeURIComponent(startedAt.toISOString())}`);
+  // Count from the first order's server timestamp (minus 1 s), so a laptop clock that runs
+  // fast or slow cannot make the report miss orders.
+  const since = firstServerTime ? new Date(new Date(firstServerTime).getTime() - 1000).toISOString() : startedAt.toISOString();
+  const integrity = await http('GET eval/integrity', 'GET', `/api/eval/integrity?since=${encodeURIComponent(since)}`);
   console.log('\nServer integrity report:', JSON.stringify(integrity.json));
   console.log(`Client-side checks: orders accepted by 2+ riders = ${doubleClient}, rider over capacity = ${capacityViolations}`);
 

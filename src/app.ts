@@ -20,6 +20,7 @@ import { dispatchRoutes } from './modules/dispatch/routes.js';
 import { trackingRoutes } from './modules/tracking/routes.js';
 import { supportRoutes } from './modules/support/routes.js';
 import { redis } from './lib/redis.js';
+import { registerRateLimit } from './lib/rateLimit.js';
 
 export async function buildApp() {
   const app = Fastify({
@@ -52,6 +53,7 @@ export async function buildApp() {
   });
   await app.register(swaggerUi, { routePrefix: '/docs' });
   await app.register(jwt, { secret: config.jwtSecret });
+  if (process.env.DISABLE_RATE_LIMIT !== 'true') registerRateLimit(app);
 
   // One error format everywhere: { error: { code, message, details? } }
   app.setErrorHandler((err: FastifyError, req, reply) => {

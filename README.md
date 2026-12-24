@@ -99,6 +99,23 @@ A comment line every 15 s keeps proxies from closing idle streams; `retry: 3000`
 
 Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) to enable the model.
 
+## Load test and simulator
+
+```bash
+npx tsx scripts/simulate.ts https://tomato-live.onrender.com --riders=100 --orders=300 --duration=120
+npm run live-check -- https://tomato-live.onrender.com   # 19 end-to-end checks
+```
+
+The simulator runs 100 independent rider loops (location every 5 s, offer polling every 2 s, ~10% of offers ignored on purpose), places and pays for orders at a steady rate, and finishes with the server's own integrity report (`GET /api/eval/integrity`). Use `npx tsx` rather than `npm run` for it in PowerShell, which drops the `--` npm needs to pass flags.
+
+Result against the live free instance: **300/300 orders delivered, 0 double assignments, 0 capacity violations, 0 server errors** over 16,617 requests (70 req/s), p50 ~160 ms including the network trip from India. Details and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Bonus features
+
+* **Batching:** a rider already heading to a restaurant within 1 km, with a drop going the same way, ranks ahead of a slightly nearer free rider. Offers carry `batch_with`.
+* **Surge-aware assignment:** demand (READY orders waiting nearby) vs supply (free rider capacity nearby) gives `normal`, `busy` (x1.2) or `surge` (x1.5). Surge widens the dispatch radius immediately and strengthens batching. `GET /api/surge?lat=&lng=`.
+* **Rate limiting:** Redis fixed windows: 600/min per user, 20/min per IP for sign-in, 10/min for AI support, 15,000/min per-IP flood guard. Health, docs, webhook, test hooks and live streams are exempt. Returns 429 `RATE_LIMITED` with `Retry-After`.
+
 ## Order state machine
 
 ```
@@ -121,7 +138,10 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 | M6 | Signed payment webhook | Done |
 | M7 | AI support with tool calls | Done |
 | G1 | Dispatch race integration tests | Done (tests/dispatch.test.ts) |
-| G2 | Simulator (200 orders, 100 riders) | Planned |
+| G2 | Simulator (200 orders, 100 riders) | Done (scripts/simulate.ts; 300 orders verified live) |
+| Bonus | Batching 2 orders on one route | Done |
+| Bonus | Surge-aware assignment | Done |
+| Bonus | Rate limiting | Done |
 
 ## AI usage log
 
@@ -131,3 +151,4 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 | 22 Dec | Claude | Day 2: payment webhook (HMAC, replay checks), Redis GEO location store, offline sweeper, tests | Reviewed every changed file in the VS Code Source Control diff before committing (signature check, payment processing, location store). Pushed and confirmed the Render deploy ran migration 002. Live health check showed redis: true. Paid my test order with the signed webhook script: 200, order became PAID and ACCEPTED. Sent a forged signature from the docs page: rejected with 401 INVALID_SIGNATURE. Pinged a rider (202, ONLINE), waited 70 s, saw OFFLINE, pinged again and it came back ONLINE. |
 | 22 Dec | Claude | Day 2: dispatch worker (BullMQ), offers with 30 s expiry, accept/reject, capacity reservation, reconciler, race tests, live-check script | Committed and deployed Day 2, then ran npm run live-check against the live Render URL: 13/13 checks passed. Saw READY not assign inside the request, the worker offer the order to the nearest rider in 0.3 s, the offer move to the next rider after exactly 30 s, a late accept rejected with 409 OFFER_EXPIRED, another rider blocked from stealing the offer (404), a double tap on accept stay harmless, and the rider's capacity freed after delivery. |
 | 23 Dec | Claude | Day 4: SSE tracking hub (Redis pub/sub), ETA model, Gemini tool-calling support bot with grounding check, delay classifier, ops delay report, tests; then model fallback and ListModels discovery | Added GEMINI_API_KEY on Render. Resolved a README merge conflict caused by an edit made on GitHub. Ran npm run live-check against the live URL after each deploy: 19/19 every time. First runs fell back to data-only answers; used the NOTE field to find the cause step by step (Gemini HTTP 503, then timeouts, then a retired model returning 404), applied the fixes (low thinking effort, try next model, discover models via ListModels) and confirmed the live bot answering through Gemini tool calls: "Status: PICKED_UP ... about 0.7 kilometers away ... about 3 minutes", matching the real order data. Also saw the SSE stream send a snapshot, push rider locations with the ETA counting down, push status changes and end on delivery. |
+| 24 Dec | Claude | Day 5: load simulator, integrity report endpoint, batching, surge-aware assignment, rate limiting, ARCHITECTURE.md; also the 23 Dec fix letting the free database sleep when idle (DB-free /health, activity-gated reconciler) | |
