@@ -36,26 +36,41 @@ export type DispatchResult =
   | { status: 'no_rider' }
   | { status: 'skip'; reason: string };
 
-// Demand and supply around a point: READY orders waiting for a rider, and free capacity slots
-// of the online riders the GEO query found.
-export async function measureSurge(lat: number, lng: number, radiusKm: number, riderIds: string[]): Promise<Surge> {
+// Everything dispatch needs to rank riders, in ONE database round trip (this runs for every
+// offer, so on a small instance the number of queries matters):
+//   demand = READY orders waiting for a rider near the restaurant
+//   supply = free capacity slots of the online riders the GEO query found
+//   active = those riders' current orders that are not picked up yet (for batching)
+type ActiveOrder = Trip & { orderId: string };
+
+export async function dispatchContext(lat: number, lng: number, radiusKm: number, riderIds: string[]) {
   const d = radiusKm / 111;
   const dLng = radiusKm / (111 * Math.cos((lat * Math.PI) / 180));
-  const [demand, supply] = await Promise.all([
-    pool.query(
-      `SELECT count(*)::int AS n FROM orders
-       WHERE status = 'READY' AND rider_id IS NULL
-         AND pickup_lat BETWEEN $1 AND $2 AND pickup_lng BETWEEN $3 AND $4`,
-      [lat - d, lat + d, lng - dLng, lng + dLng],
-    ),
-    riderIds.length
-      ? pool.query(
-          'SELECT COALESCE(sum(capacity - active_load - reserved), 0)::int AS n FROM riders WHERE user_id = ANY($1::uuid[])',
-          [riderIds],
-        )
-      : Promise.resolve({ rows: [{ n: 0 }] }),
-  ]);
-  return surgeLevel(demand.rows[0].n, supply.rows[0].n);
+  const r = await pool.query(
+    `SELECT
+       (SELECT count(*)::int FROM orders
+         WHERE status = 'READY' AND rider_id IS NULL
+           AND pickup_lat BETWEEN $1 AND $2 AND pickup_lng BETWEEN $3 AND $4) AS demand,
+       (SELECT COALESCE(sum(capacity - active_load - reserved), 0)::int FROM riders
+         WHERE user_id = ANY($5::uuid[])) AS supply,
+       (SELECT COALESCE(json_agg(json_build_object(
+           'id', id, 'rider_id', rider_id, 'pickup_lat', pickup_lat, 'pickup_lng', pickup_lng,
+           'drop_lat', drop_lat, 'drop_lng', drop_lng)), '[]'::json)
+         FROM orders WHERE rider_id = ANY($5::uuid[]) AND status = 'READY') AS active`,
+    [lat - d, lat + d, lng - dLng, lng + dLng, riderIds],
+  );
+  const row = r.rows[0];
+  const activeByRider = new Map<string, ActiveOrder[]>();
+  for (const a of row.active as Record<string, any>[]) {
+    const list = activeByRider.get(a.rider_id) ?? [];
+    list.push({ orderId: a.id, pickup: { lat: a.pickup_lat, lng: a.pickup_lng }, drop: { lat: a.drop_lat, lng: a.drop_lng } });
+    activeByRider.set(a.rider_id, list);
+  }
+  return { surge: surgeLevel(row.demand, row.supply), activeByRider };
+}
+
+export async function measureSurge(lat: number, lng: number, radiusKm: number, riderIds: string[]): Promise<Surge> {
+  return (await dispatchContext(lat, lng, radiusKm, riderIds)).surge;
 }
 
 export async function createOfferForOrder(orderId: string, attempt = 0): Promise<DispatchResult> {
@@ -72,27 +87,17 @@ export async function createOfferForOrder(orderId: string, attempt = 0): Promise
   if (!candidates.length) return { status: 'no_rider' };
 
   // Surge-aware: when demand outruns free riders nearby, look a little further straight away.
-  let surge = await measureSurge(o.pickup_lat, o.pickup_lng, radius, candidates.map((c) => c.id));
-  if (surge.level === 'surge' && attempt < 3) {
+  let ctx = await dispatchContext(o.pickup_lat, o.pickup_lng, radius, candidates.map((c) => c.id));
+  if (ctx.surge.level === 'surge' && attempt < 3) {
     radius = config.dispatchRadiusKm * 1.5;
     candidates = await findNearby(o.pickup_lat, o.pickup_lng, radius, 30);
-    surge = await measureSurge(o.pickup_lat, o.pickup_lng, radius, candidates.map((c) => c.id));
+    ctx = await dispatchContext(o.pickup_lat, o.pickup_lng, radius, candidates.map((c) => c.id));
   }
+  const surge = ctx.surge;
 
   // Batching: riders whose current order (not yet picked up) shares this route rank higher.
   const next: Trip = { pickup: { lat: o.pickup_lat, lng: o.pickup_lng }, drop: { lat: o.drop_lat, lng: o.drop_lng } };
-  const active = await pool.query(
-    `SELECT id, rider_id, pickup_lat, pickup_lng, drop_lat, drop_lng FROM orders
-     WHERE rider_id = ANY($1::uuid[]) AND status = 'READY'`,
-    [candidates.map((c) => c.id)],
-  );
-  const activeByRider = new Map<string, (Trip & { orderId: string })[]>();
-  for (const a of active.rows) {
-    const list = activeByRider.get(a.rider_id) ?? [];
-    list.push({ orderId: a.id, pickup: { lat: a.pickup_lat, lng: a.pickup_lng }, drop: { lat: a.drop_lat, lng: a.drop_lng } });
-    activeByRider.set(a.rider_id, list);
-  }
-  const ranked = rankCandidates(candidates, activeByRider, next, surge);
+  const ranked = rankCandidates(candidates, ctx.activeByRider, next, surge);
 
   return withTx(async (tx) => {
     const locked = await tx.query('SELECT status, rider_id FROM orders WHERE id = $1 FOR UPDATE', [orderId]);

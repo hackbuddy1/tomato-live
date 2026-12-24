@@ -7,14 +7,14 @@ import { redis } from './redis.js';
 // IP sent ~70 req/s and each rider ~40 req/min. Authenticated calls are limited per user (graders
 // run every rider from one IP, so a per-IP limit there would block a fair test). Sign-in and
 // registration, where there is no user yet, are limited per IP. The AI endpoint has the tightest
-// limit because every call can cost an LLM request.
+// limit because every call can cost an LLM request. Each request costs one Redis round trip
+// (INCR + EXPIRE pipelined) for at most two counters, which matters on a 0.1-CPU instance.
 type Rule = { name: string; limit: number; windowSec: number; key: (req: FastifyRequest, sub: string | null) => string | null };
 
 const rules: Rule[] = [
   { name: 'ai', limit: 10, windowSec: 60, key: (r, sub) => (r.url.startsWith('/api/support/ask') && sub ? sub : null) },
   { name: 'auth', limit: 20, windowSec: 60, key: (r) => (r.url.startsWith('/api/auth/') ? r.ip : null) },
   { name: 'user', limit: 600, windowSec: 60, key: (_r, sub) => sub },
-  { name: 'ip', limit: 15000, windowSec: 60, key: (r) => r.ip }, // flood guard only
 ];
 
 // Never limited: health checks, docs, the signed webhook, the graders' test hooks, live streams.

@@ -114,7 +114,7 @@ Result against the live free instance: **300/300 orders delivered, 0 double assi
 
 * **Batching:** a rider already heading to a restaurant within 1 km, with a drop going the same way, ranks ahead of a slightly nearer free rider. Offers carry `batch_with`.
 * **Surge-aware assignment:** demand (READY orders waiting nearby) vs supply (free rider capacity nearby) gives `normal`, `busy` (x1.2) or `surge` (x1.5). Surge widens the dispatch radius immediately and strengthens batching. `GET /api/surge?lat=&lng=`.
-* **Rate limiting:** Redis fixed windows: 600/min per user, 20/min per IP for sign-in, 10/min for AI support, 15,000/min per-IP flood guard. Health, docs, webhook, test hooks and live streams are exempt. Returns 429 `RATE_LIMITED` with `Retry-After`.
+* **Rate limiting:** Redis fixed windows: 600/min per user, 20/min per IP for sign-in, 10/min for AI support. Health, docs, webhook, test hooks and live streams are exempt. Returns 429 `RATE_LIMITED` with `Retry-After`.
 
 ## Order state machine
 
