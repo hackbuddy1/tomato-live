@@ -24,6 +24,9 @@ import { redis } from './lib/redis.js';
 export async function buildApp() {
   const app = Fastify({
     logger: process.env.NODE_ENV === 'test' ? false : { level: process.env.LOG_LEVEL ?? 'info' },
+    // On the 0.1-CPU free instance, a log line per request costs real CPU under load,
+    // so production logs only warnings and errors (set LOG_REQUESTS=true to see every request).
+    disableRequestLogging: process.env.NODE_ENV === 'production' && process.env.LOG_REQUESTS !== 'true',
     // keep the raw body available later for webhook signature checks
     bodyLimit: 256 * 1024,
     // Open SSE streams would otherwise keep the server from shutting down on redeploy.

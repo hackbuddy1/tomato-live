@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
-import { withTx } from '../../lib/db.js';
+import { pool, withTx } from '../../lib/db.js';
 import { config } from '../../config.js';
 import { notFound } from '../../lib/errors.js';
 import type { Role } from '../../lib/auth.js';
@@ -83,6 +83,44 @@ export const evalRoutes: FastifyPluginAsyncZod = async (app) => {
         })),
         customers: out.custIds.map((id) => ({ id, token: sign(id, 'customer') })),
       });
+    },
+  );
+
+  // Read-only invariant report used after load tests: every count must be 0.
+  app.get(
+    '/api/eval/integrity',
+    {
+      schema: {
+        tags: ['eval'],
+        summary: 'Dispatch invariants straight from the database (all counts should be 0)',
+        querystring: z.object({ since: z.iso.datetime().optional() }),
+      },
+    },
+    async (req) => {
+      if (!config.enableEvalHooks) throw notFound('Route');
+      const since = req.query.since ?? '1970-01-01T00:00:00Z';
+      const q = async (sql: string) => (await pool.query(sql, [since])).rows[0].n as number;
+      const [doubleAccepted, riderMismatch, twoLiveOffers, overCapacity, loadMismatch, orders, assigned, delivered] =
+        await Promise.all([
+          q(`SELECT count(*)::int AS n FROM (SELECT order_id FROM offers WHERE status = 'ACCEPTED' AND created_at >= $1
+              GROUP BY order_id HAVING count(*) > 1) x`),
+          q(`SELECT count(*)::int AS n FROM orders o LEFT JOIN offers f ON f.order_id = o.id AND f.status = 'ACCEPTED'
+              WHERE o.created_at >= $1 AND o.rider_id IS DISTINCT FROM f.rider_id`),
+          q(`SELECT count(*)::int AS n FROM (SELECT order_id FROM offers WHERE status = 'PENDING' AND created_at >= $1
+              GROUP BY order_id HAVING count(*) > 1) x`),
+          q(`SELECT count(*)::int AS n FROM riders WHERE active_load + reserved > capacity AND $1::timestamptz IS NOT NULL`),
+          q(`SELECT count(*)::int AS n FROM riders r WHERE $1::timestamptz IS NOT NULL AND r.active_load <>
+              (SELECT count(*) FROM orders o WHERE o.rider_id = r.user_id AND o.status IN ('READY','PICKED_UP'))`),
+          q(`SELECT count(*)::int AS n FROM orders WHERE created_at >= $1`),
+          q(`SELECT count(*)::int AS n FROM orders WHERE created_at >= $1 AND rider_id IS NOT NULL`),
+          q(`SELECT count(*)::int AS n FROM orders WHERE created_at >= $1 AND status = 'DELIVERED'`),
+        ]);
+      const violations = { doubleAccepted, riderMismatch, twoLiveOffers, overCapacity, loadMismatch };
+      return {
+        ok: Object.values(violations).every((n) => n === 0),
+        violations,
+        totals: { orders, assigned, delivered },
+      };
     },
   );
 };
