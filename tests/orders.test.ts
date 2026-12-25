@@ -74,6 +74,23 @@ describe('POST /api/orders', () => {
   });
 });
 
+describe('demo test logins', () => {
+  it('lets reviewers log in with the documented demo accounts', async () => {
+    const { seedDemoUsers, DEMO_PASSWORD } = await import('../src/modules/auth/routes.js');
+    await seedDemoUsers();
+    await seedDemoUsers(); // safe to run on every boot
+    for (const role of ['customer', 'restaurant', 'rider', 'admin']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { email: `demo-${role}@tomato.dev`, password: DEMO_PASSWORD },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().user.role).toBe(role);
+    }
+  });
+});
+
 describe('POST /api/orders/:id/status', () => {
   it('rejects illegal transitions with 409', async () => {
     const created = await app.inject({

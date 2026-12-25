@@ -51,6 +51,11 @@ export async function processPaymentEvent(ev: PaymentEvent, signatureHash: strin
       await addEvent(tx, order.id, 'PAYMENT_EVENT', { data: { event_id: ev.id, type: ev.type } });
       return { result: 'recorded' as const };
     }
+    // An order created without prices has total 0: the amount paid becomes its total.
+    if (order.total === 0 && ev.data.amount && ev.data.amount > 0) {
+      await tx.query('UPDATE orders SET total = $2 WHERE id = $1', [order.id, Math.round(ev.data.amount * 100) / 100]);
+      order.total = Math.round(ev.data.amount * 100) / 100;
+    }
     if (!amountMatches(ev.data.amount, order.total)) {
       throw new AppError(422, 'AMOUNT_MISMATCH', 'Payment amount does not match the order total', {
         amount: ev.data.amount,

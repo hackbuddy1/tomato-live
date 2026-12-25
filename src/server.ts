@@ -1,7 +1,7 @@
 import { buildApp } from './app.js';
 import { config } from './config.js';
 import { migrate } from './db/migrate.js';
-import { seedAdmin } from './modules/auth/routes.js';
+import { seedAdmin, seedDemoUsers } from './modules/auth/routes.js';
 import { startOfflineSweeper } from './modules/riders/locationStore.js';
 import { startDispatch } from './modules/dispatch/queue.js';
 import { startTracking } from './modules/tracking/hub.js';
@@ -13,6 +13,7 @@ async function main() {
   console.log('starting: running migrations');
   await migrate();
   await seedAdmin();
+  await seedDemoUsers();
   console.log('starting: database ready');
   const app = await buildApp();
   await app.listen({ port: config.port, host: '0.0.0.0' });

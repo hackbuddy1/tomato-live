@@ -36,8 +36,9 @@ const createBody = z
     delivery_location: point.optional(),
     delivery_lat: z.number().min(-90).max(90).optional(),
     delivery_lng: z.number().min(-180).max(180).optional(),
-  })
-  .refine((b) => b.items || b.total !== undefined, { message: 'Provide items or total' });
+  });
+// Items and total are both optional: an order with no prices gets total 0, and the payment
+// webhook then sets the total from the amount paid (see payments/service.ts).
 
 const idParams = z.object({ id: z.uuid() });
 

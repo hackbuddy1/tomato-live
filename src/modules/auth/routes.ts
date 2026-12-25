@@ -83,3 +83,30 @@ export async function seedAdmin() {
     [config.adminEmail, hash],
   );
 }
+
+// Fixed test logins for reviewers, created only when ENABLE_EVAL_HOOKS=true (never in a real deployment).
+export const DEMO_PASSWORD = 'tomato-demo-123';
+export async function seedDemoUsers() {
+  if (!config.enableEvalHooks) return;
+  const hash = await hashPassword(DEMO_PASSWORD);
+  const demo = [
+    { role: 'customer', email: 'demo-customer@tomato.dev', name: 'Demo Customer' },
+    { role: 'restaurant', email: 'demo-restaurant@tomato.dev', name: 'Demo Restaurant' },
+    { role: 'rider', email: 'demo-rider@tomato.dev', name: 'Demo Rider' },
+    { role: 'admin', email: 'demo-admin@tomato.dev', name: 'Demo Admin' },
+  ];
+  for (const d of demo) {
+    const r = await pool.query(
+      `INSERT INTO users (role, name, email, password_hash) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id`,
+      [d.role, d.name, d.email, hash],
+    );
+    const id = r.rows[0].id;
+    if (d.role === 'restaurant') {
+      await pool.query('INSERT INTO restaurants (user_id, lat, lng) VALUES ($1, 12.9716, 77.5946) ON CONFLICT DO NOTHING', [id]);
+    }
+    if (d.role === 'rider') {
+      await pool.query('INSERT INTO riders (user_id, capacity) VALUES ($1, 2) ON CONFLICT DO NOTHING', [id]);
+    }
+  }
+}

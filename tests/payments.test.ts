@@ -115,6 +115,20 @@ describe('POST /api/payments/webhook', () => {
     expect(res.statusCode).toBe(422);
   });
 
+  it('takes the paid amount as the total for an order created without prices', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { ...auth(actors.customers[0].token), 'idempotency-key': 'pay-noprice' },
+      payload: { restaurant_id: actors.restaurants[0].id, items: [{ menu_item_id: 'm1', quantity: 2 }] },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().total).toBe(0);
+    const res = await app.inject(webhook(paid(created.json().id, 'evt_noprice', 360)));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().order).toMatchObject({ total: 360, payment_status: 'PAID', status: 'ACCEPTED' });
+  });
+
   it('lets the restaurant retry ACCEPTED after auto-accept, then mark READY', async () => {
     const o = await newOrder('pay-10');
     await app.inject(webhook(paid(o.id, 'evt_10')));

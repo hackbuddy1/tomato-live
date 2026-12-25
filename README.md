@@ -2,7 +2,9 @@
 
 Order dispatch and live tracking backend for a food delivery app doing 50,000 orders a day in one city.
 
-Stack: Node.js 22, TypeScript, Fastify, PostgreSQL, Redis (GEO + BullMQ queue), Zod validation, OpenAPI docs at `/docs`.
+**Live:** https://tomato-live.onrender.com  |  **API docs:** https://tomato-live.onrender.com/docs  |  **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
+
+Stack: Node.js 22, TypeScript, Fastify, PostgreSQL (Neon), Redis (GEO + BullMQ queue + pub/sub), Zod validation, OpenAPI docs at `/docs`, Gemini for AI support. Hosted on Render (free tier) with an UptimeRobot ping every 5 minutes so it does not sleep.
 
 ## Run locally
 
@@ -18,16 +20,22 @@ Or run everything in Docker: `docker compose up --build`.
 
 ## Test logins
 
-| Role  | How to get a token |
-|-------|--------------------|
-| Admin | `POST /api/auth/login` with `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env` |
-| Any   | `POST /api/auth/register` (customer, restaurant, rider) |
-| Bulk  | `POST /api/eval/actors` (when `ENABLE_EVAL_HOOKS=true`) |
+Demo accounts on the live deployment (created at startup only when `ENABLE_EVAL_HOOKS=true`). Password for all four: `tomato-demo-123`. Log in with `POST /api/auth/login`, then paste the token into **Authorize** on `/docs`.
+
+| Role | Email |
+|------|-------|
+| Customer | `demo-customer@tomato.dev` |
+| Restaurant | `demo-restaurant@tomato.dev` (located at 12.9716, 77.5946) |
+| Rider | `demo-rider@tomato.dev` (capacity 2; ping a location to go online) |
+| Admin | `demo-admin@tomato.dev` (can call `/api/ops/delays`, `/api/riders/nearby`) |
+
+Other ways to get tokens: `POST /api/eval/actors` for many actors at once, `POST /api/auth/register` for your own customer, restaurant or rider, and the real admin from `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`.
 
 ## API conventions
 
 * Auth: `Authorization: Bearer <JWT>`. Roles: customer, restaurant, rider, admin.
 * Every error has one shape: `{ "error": { "code": "INVALID_TRANSITION", "message": "...", "details": {} } }`
+* `POST /api/orders` body: `{ "restaurant_id": "...", "items": [{ "name": "Dosa", "price": 120, "qty": 2 }], "dropoff": { "lat": 12.98, "lng": 77.6 } }`. Items, prices and drop location are optional; the server computes `total` from prices, and an order with no prices takes its total from the payment.
 * `POST /api/orders` needs an `Idempotency-Key` header. Same key + same body returns the original order (200, `Idempotent-Replayed: true`). Same key + different body returns 422 `IDEMPOTENCY_KEY_REUSED`.
 
 ## Payments (mock provider webhook)
@@ -147,8 +155,9 @@ Payment success moves `PLACED -> ACCEPTED` automatically. Any other move returns
 
 | Date | Tool | What it helped with | What I checked or changed myself |
 |------|------|---------------------|----------------------------------|
-| 21 Dec | Claude | Day 1 scaffold: project setup, schema, auth, order routes, state machine, tests | Created the GitHub repo and pushed the code. Set up hosting myself: Neon Postgres (Singapore, direct non-pooled connection), Render Key Value with noeviction, Render web service with env vars. First deploy hung with no logs; reported it, applied the fix (tsx missing from production dependencies) and redeployed. Tested on the live /docs page: created actors, placed an order (201, total 240 computed by the server), sent the same request again and got 200 with the same order id. |
-| 22 Dec | Claude | Day 2: payment webhook (HMAC, replay checks), Redis GEO location store, offline sweeper, tests | Reviewed every changed file in the VS Code Source Control diff before committing (signature check, payment processing, location store). Pushed and confirmed the Render deploy ran migration 002. Live health check showed redis: true. Paid my test order with the signed webhook script: 200, order became PAID and ACCEPTED. Sent a forged signature from the docs page: rejected with 401 INVALID_SIGNATURE. Pinged a rider (202, ONLINE), waited 70 s, saw OFFLINE, pinged again and it came back ONLINE. |
-| 22 Dec | Claude | Day 2: dispatch worker (BullMQ), offers with 30 s expiry, accept/reject, capacity reservation, reconciler, race tests, live-check script | Committed and deployed Day 2, then ran npm run live-check against the live Render URL: 13/13 checks passed. Saw READY not assign inside the request, the worker offer the order to the nearest rider in 0.3 s, the offer move to the next rider after exactly 30 s, a late accept rejected with 409 OFFER_EXPIRED, another rider blocked from stealing the offer (404), a double tap on accept stay harmless, and the rider's capacity freed after delivery. |
-| 23 Dec | Claude | Day 4: SSE tracking hub (Redis pub/sub), ETA model, Gemini tool-calling support bot with grounding check, delay classifier, ops delay report, tests; then model fallback and ListModels discovery | Added GEMINI_API_KEY on Render. Resolved a README merge conflict caused by an edit made on GitHub. Ran npm run live-check against the live URL after each deploy: 19/19 every time. First runs fell back to data-only answers; used the NOTE field to find the cause step by step (Gemini HTTP 503, then timeouts, then a retired model returning 404), applied the fixes (low thinking effort, try next model, discover models via ListModels) and confirmed the live bot answering through Gemini tool calls: "Status: PICKED_UP ... about 0.7 kilometers away ... about 3 minutes", matching the real order data. Also saw the SSE stream send a snapshot, push rider locations with the ETA counting down, push status changes and end on delivery. |
-| 24 Dec | Claude | Day 5: load simulator, integrity report endpoint, batching, surge-aware assignment, rate limiting, ARCHITECTURE.md; also the 23 Dec fix letting the free database sleep when idle (DB-free /health, activity-gated reconciler) | Set up an UptimeRobot monitor (5-minute checks) so the free instance never sleeps. Ran the simulator against the live URL at full scale (100 riders, 300 orders in 2 minutes) four times: every run delivered 300/300 with 0 double assignments, 0 capacity violations and 0 server errors, confirmed by the server's integrity report. Spotted that the first bonus version tripled response times (p50 160 ms to 220 ms, READY to assigned p50 1.7 s to 6.2 s), asked for a fix, and verified the sped-up version brought the typical case back (p50 134 ms, READY to assigned 2.8 s); the remaining slow tail looks like CPU throttling on the 0.1-CPU free plan. Live check 19/19 with Gemini answering. |
+| 21 Dec | Claude | Project setup, schema, auth, order routes, state machine, tests | Created the GitHub repo and pushed the code. Set up hosting myself: Neon Postgres (Singapore, direct non-pooled connection), Render Key Value with noeviction, Render web service with env vars. First deploy hung with no logs; reported it, applied the fix (tsx missing from production dependencies) and redeployed. Tested on the live /docs page: created actors, placed an order (201, total 240 computed by the server), sent the same request again and got 200 with the same order id. |
+| 22 Dec | Claude | Payment webhook (HMAC, replay checks), Redis GEO location store, offline sweeper, tests | Reviewed every changed file in the VS Code Source Control diff before committing (signature check, payment processing, location store). Pushed and confirmed the Render deploy ran migration 002. Live health check showed redis: true. Paid my test order with the signed webhook script: 200, order became PAID and ACCEPTED. Sent a forged signature from the docs page: rejected with 401 INVALID_SIGNATURE. Pinged a rider (202, ONLINE), waited 70 s, saw OFFLINE, pinged again and it came back ONLINE. |
+| 22 Dec | Claude | Dispatch worker (BullMQ), offers with 30 s expiry, accept/reject, capacity reservation, reconciler, race tests, live-check script | Committed and deployed Day 2, then ran npm run live-check against the live Render URL: 13/13 checks passed. Saw READY not assign inside the request, the worker offer the order to the nearest rider in 0.3 s, the offer move to the next rider after exactly 30 s, a late accept rejected with 409 OFFER_EXPIRED, another rider blocked from stealing the offer (404), a double tap on accept stay harmless, and the rider's capacity freed after delivery. |
+| 23 Dec | Claude | SSE tracking hub (Redis pub/sub), ETA model, Gemini tool-calling support bot with grounding check, delay classifier, ops delay report, tests; then model fallback and ListModels discovery | Added GEMINI_API_KEY on Render. Resolved a README merge conflict caused by an edit made on GitHub. Ran npm run live-check against the live URL after each deploy: 19/19 every time. First runs fell back to data-only answers; used the NOTE field to find the cause step by step (Gemini HTTP 503, then timeouts, then a retired model returning 404), applied the fixes (low thinking effort, try next model, discover models via ListModels) and confirmed the live bot answering through Gemini tool calls: "Status: PICKED_UP ... about 0.7 kilometers away ... about 3 minutes", matching the real order data. Also saw the SSE stream send a snapshot, push rider locations with the ETA counting down, push status changes and end on delivery. |
+| 24 Dec | Claude | Load simulator, integrity report endpoint, batching, surge-aware assignment, rate limiting, ARCHITECTURE.md; also the 23 Dec fix letting the free database sleep when idle (DB-free /health, activity-gated reconciler) | Set up an UptimeRobot monitor (5-minute checks) so the free instance never sleeps. Ran the simulator against the live URL at full scale (100 riders, 300 orders in 2 minutes) four times: every run delivered 300/300 with 0 double assignments, 0 capacity violations and 0 server errors, confirmed by the server's integrity report. Spotted that the first bonus version tripled response times (p50 160 ms to 220 ms, READY to assigned p50 1.7 s to 6.2 s), asked for a fix, and verified the sped-up version brought the typical case back (p50 134 ms, READY to assigned 2.8 s); the remaining slow tail looks like CPU throttling on the 0.1-CPU free plan. Live check 19/19 with Gemini answering. |
+| 25 Dec | Claude | Final checks: orders without prices take their total from the payment, demo test logins, README and log tidy-up | |
