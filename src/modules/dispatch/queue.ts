@@ -5,6 +5,7 @@ import { pool } from '../../lib/db.js';
 import { config } from '../../config.js';
 import { isActive, markActive } from '../../lib/activity.js';
 import { addEvent } from '../orders/service.js';
+import { onlineRiderCount } from '../riders/locationStore.js';
 import {
   createOfferForOrder,
   endOffer,
@@ -50,6 +51,8 @@ async function retryLater(orderId: string, attempt: number) {
   if (attempt === 1 || attempt % 20 === 0) {
     await addEvent(pool, orderId, 'NO_RIDER_AVAILABLE', { data: { attempt } });
   }
+  // Nobody online: stop here. When a rider pings again, the reconciler picks the order back up.
+  if ((await onlineRiderCount()) === 0) return;
   const delayMs = attempt < 20 ? 3000 : 10_000;
   await enqueueDispatch(orderId, { attempt, delayMs, jobId: `retry-${orderId}-${attempt}` });
 }
@@ -87,6 +90,7 @@ export async function reconcile(force = false) {
     const r = await endOffer(offerId, 'timeout');
     if (r && r !== 'early') await enqueueDispatch(r, { jobId: `next-${offerId}` });
   }
+  if ((await onlineRiderCount()) === 0) return; // no one to offer to, so skip the scan
   const bucket = Math.floor(Date.now() / 15_000);
   for (const orderId of await unassignedReadyOrderIds()) {
     await enqueueDispatch(orderId, { jobId: `rec-${orderId}-${bucket}` });

@@ -40,6 +40,12 @@ export async function seedLocations(points: { id: string; lat: number; lng: numb
   await m.exec();
 }
 
+// How many riders have pinged within the offline window. Dispatch uses this to stop retrying
+// when nobody is online, so leftover orders do not poll the database forever.
+export async function onlineRiderCount(now = Date.now()) {
+  return redis.zcount(SEEN_KEY, now - config.riderOfflineSec * 1000, '+inf');
+}
+
 export async function getLocation(riderId: string) {
   const [h, seen] = await Promise.all([redis.hgetall(locKey(riderId)), redis.zscore(SEEN_KEY, riderId)]);
   if (!h.lat) return null;
